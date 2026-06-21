@@ -15,7 +15,7 @@ from datetime import datetime
 
 log = logging.getLogger(__name__)
 
-SERIAL_PORT  = '/dev/ttyUSB1'
+SERIAL_PORT  = '/dev/ttyUSB0'
 BAUD_RATE    = 9600
 SLAVE_ID     = 1
 TIMEOUT      = 2.0
