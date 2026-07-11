@@ -47,6 +47,12 @@ history: deque = deque(maxlen=MAX_LIVE_ROWS)
 sensor_online = False
 lock          = threading.Lock()
 
+# Lock dedicato all'accesso alla porta seriale: sia il poll_loop che
+# l'endpoint /api/snapshot chiamano reader.read_sensor(), che apre/chiude
+# la seriale. Senza questo lock le due chiamate potrebbero sovrapporsi
+# e far fallire entrambe le letture.
+serial_lock   = threading.Lock()
+
 # Write-buffer per il TSV
 _write_buf: list[dict] = []
 _write_buf_lock = threading.Lock()
@@ -108,7 +114,8 @@ def poll_loop():
     global sensor_online
     log.info(f"Polling su {reader.SERIAL_PORT} ogni {POLL_INTERVAL}s")
     while True:
-        row = reader.read_sensor()
+        with serial_lock:
+            row = reader.read_sensor()
         with lock:
             if row and _validate(row):
                 sensor_online = True
@@ -173,6 +180,38 @@ def api_live():
     if since:
         snap = [r for r in snap if r.get('timestamp', '') > since]
     return jsonify(snap)
+
+
+@app.route('/api/snapshot')
+def api_snapshot():
+    """
+    Richiede una lettura FRESCA e immediata dal sensore, bypassando la
+    cache del polling loop (che al massimo è vecchia di POLL_INTERVAL
+    secondi). Pensato per client esterni (es. script bash) che vogliono
+    "tutti i dati in questo istante" con una singola chiamata HTTP.
+
+    Nota: essendo una lettura seriale reale, la risposta può richiedere
+    qualche centinaio di ms in più rispetto a /api/latest.
+    """
+    with serial_lock:
+        row = reader.read_sensor()
+
+    if row and _validate(row):
+        # Aggiorna anche lo stato condiviso, così /api/latest e /api/live
+        # restano coerenti con l'ultima lettura reale ottenuta.
+        with lock:
+            global sensor_online
+            sensor_online = True
+            latest.clear()
+            latest.update(row)
+            history.append(dict(row))
+        queue_tsv(row)
+        return jsonify({'ok': True, 'data': row})
+
+    with lock:
+        sensor_online = False
+    return jsonify({'ok': False, 'data': None,
+                    'message': 'Sensore non disponibile o lettura fuori range.'}), 503
 
 
 @app.route('/api/status')
